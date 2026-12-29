@@ -1,7 +1,7 @@
-// Deterministic meal-planning engine, nutrition targets and grocery aggregation.
-// All nutrition numbers are ESTIMATES per serving.
+// Built-in meal-planning engine, nutrition targets and grocery aggregation.
+// All nutrition numbers are ESTIMATES per serving. This engine requires no external API.
 import crypto from 'node:crypto';
-import { RECIPES, recipeCost, GROCERY_CATEGORIES } from './recipes.js';
+import { RECIPES, GROCERY_CATEGORIES } from './recipes.js';
 
 export const GOALS = [
   { id: 'lose-weight', label: 'Lose weight' },
@@ -18,7 +18,11 @@ export const ACTIVITY_LEVELS = [
   { id: 'athlete', label: 'Athlete (daily training)' },
 ];
 const MEAT_WORDS = ['chicken', 'beef', 'turkey', 'pork', 'lamb', 'mince', 'steak', 'sirloin', 'prosciutto', 'ham', 'bacon'];
-const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+const roundQty = (n) => Math.round(n * 10) / 10;
+const roundMoney = (n) => Math.round(n * 100) / 100;
+const rawRecipeCost = (recipe) => recipe.ingredients.reduce((sum, i) => sum + (Number(i.cost) || 0), 0) / (recipe.servings || 1);
 
 export function slotsForMealsPerDay(n) {
   const count = Math.min(5, Math.max(2, Number(n) || 3));
@@ -108,79 +112,107 @@ export function eligibleRecipes(profile, { ignoreDislikes = false, recipes = REC
   });
 }
 
+// Ingredients keep full precision per serving so weekly + grocery totals stay consistent.
 export function mealFromRecipe(recipe, slot) {
-  const { costPerServing, ...rest } = { ...recipe, costPerServing: recipeCost(recipe) };
   return {
     id: crypto.randomUUID(),
     slot,
-    recipeId: rest.id,
-    title: rest.title,
-    image: rest.image,
-    description: rest.description,
-    mealType: rest.mealType,
-    prepTime: rest.prepTime,
-    cookTime: rest.cookTime,
+    recipeId: recipe.id,
+    title: recipe.title,
+    image: recipe.image,
+    description: recipe.description,
+    mealType: recipe.mealType,
+    prepTime: recipe.prepTime,
+    cookTime: recipe.cookTime,
     servings: 1,
-    nutrition: rest.nutrition,
-    dietTags: rest.dietTags,
-    allergens: rest.allergens,
-    ingredients: rest.ingredients.map((i) => ({
-      name: i.name, qty: roundQty(i.qty / recipe.servings), unit: i.unit, category: i.category,
-      cost: roundMoney(i.cost / recipe.servings),
+    nutrition: recipe.nutrition,
+    dietTags: recipe.dietTags,
+    allergens: recipe.allergens,
+    ingredients: recipe.ingredients.map((i) => ({
+      name: i.name,
+      qty: i.qty / (recipe.servings || 1),
+      unit: i.unit,
+      category: i.category,
+      cost: (Number(i.cost) || 0) / (recipe.servings || 1),
     })),
-    steps: rest.steps,
-    costPerServing,
+    steps: recipe.steps,
+    costPerServing: roundMoney(rawRecipeCost(recipe)),
   };
 }
 
-const roundQty = (n) => Math.round(n * 10) / 10;
-const roundMoney = (n) => Math.round(n * 100) / 100;
+function matchesFavorite(recipe, favorites) {
+  const text = `${recipe.title} ${recipe.ingredients.map((i) => i.name).join(' ')}`.toLowerCase();
+  return favorites.some((f) => f.length > 2 && (text.includes(f) || f.includes(recipe.title.toLowerCase())));
+}
 
-export function scoreRecipe(recipe, { profile, targets, slotCalories, usedIds = [], favorites = [], mode = 'balanced' }) {
-  const cost = recipeCost(recipe);
+export function scoreRecipe(recipe, { profile, targets, slotCalories, usedIds = [], usage, favorites = [], mode = 'balanced' }) {
+  const cost = rawRecipeCost(recipe);
   let score = 50;
   const calories = recipe.nutrition.calories;
   score -= Math.abs(calories - slotCalories) / 18;
   if (profile.goal === 'build-muscle') score += recipe.nutrition.protein * 0.45;
   if (profile.goal === 'lose-weight') score += recipe.nutrition.protein * 0.25 - Math.max(0, calories - slotCalories) / 12;
+  if (profile.goal === 'more-energy') score += recipe.nutrition.carbs * 0.12;
   if (recipe.tags.includes('budget')) score += 6;
   const affordable = cost <= Math.max(4, (profile.weeklyBudget / (profile.mealsPerDay * 7)) * 1.35);
   if (affordable) score += 5;
-  if (favorites.some((f) => recipe.title.toLowerCase().includes(f) || f.includes(recipe.title.toLowerCase()))) score += 14;
+  if (matchesFavorite(recipe, favorites)) score += 14;
   if (usedIds.includes(recipe.id)) score -= 45;
-  if (mode === 'cheaper') score -= cost * 14;
+  if (usage?.get(recipe.id)) score -= usage.get(recipe.id) * 40;
+  if (mode === 'cheaper') score -= cost * 22;
   if (mode === 'high-protein') score += recipe.nutrition.protein * 0.9;
-  if (mode === 'low-calorie') score -= calories / 20;
+  if (mode === 'low-calorie') score -= calories / 12;
   return score;
 }
 
-function pickForSlot(candidates, context, excludeIds = new Set()) {
-  const pool = candidates.filter((r) => !excludeIds.has(r.id));
-  const list = pool.length ? pool : candidates.filter((r) => !context.usedIds.includes(r.id));
-  const usable = list.length ? list : candidates;
+// Pick from the top-ranked candidates with a score-weighted random draw so repeated
+// generations produce different weeks while still respecting goals and budget.
+function pickRanked(pool, context, { excludeIds = new Set(), randomize = true } = {}) {
+  const usable = pool.filter((r) => !excludeIds.has(r.id));
   if (!usable.length) return null;
   const ranked = usable
-    .map((recipe) => ({ recipe, score: scoreRecipe(recipe, context) + Math.random() * 3 }))
+    .map((recipe) => ({ recipe, score: scoreRecipe(recipe, context) + (randomize ? Math.random() * 2.5 : 0) }))
     .sort((a, b) => b.score - a.score);
-  return ranked[0].recipe;
+  if (!randomize || ranked.length === 1) return ranked[0].recipe;
+  const top = ranked.slice(0, Math.min(3, ranked.length));
+  const best = top[0].score;
+  const weights = top.map((c) => Math.exp((c.score - best) / 7));
+  const total = weights.reduce((a, b) => a + b, 0);
+  let roll = Math.random() * total;
+  for (let i = 0; i < top.length; i++) {
+    roll -= weights[i];
+    if (roll <= 0) return top[i].recipe;
+  }
+  return top[0].recipe;
 }
 
-function slotTargets(slots, targets) {
-  const weights = { breakfast: 0.26, lunch: 0.3, dinner: 0.34, snack: 0.12 };
-  const totals = slots.map((s) => weights[s.mealType] || 0.25);
-  const sum = totals.reduce((a, b) => a + b, 0) || 1;
-  return slots.map((s, i) => Math.round((targets.calories * (weights[s.mealType] || 0.25)) / Math.max(0.25, sum / 1) ));
+function slotWeights(slots) {
+  const base = { breakfast: 26, lunch: 30, dinner: 34, snack: 12 };
+  return slots.map((s) => base[s.mealType] || 25);
+}
+
+// Calorie budget for every meal slot, normalised across the slots the user actually eats.
+export function slotTargets(slots, targets) {
+  const weights = slotWeights(slots);
+  const sum = weights.reduce((a, b) => a + b, 0) || 1;
+  return weights.map((w) => Math.round((targets.calories * w) / sum));
+}
+
+function localIsoDate(date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
 
 export function buildPlan({ profile, userId, startDate = new Date(), source = 'builtin', aiPicks = null }) {
   const targets = computeTargets(profile);
   const slots = slotsForMealsPerDay(profile.mealsPerDay);
+  const perSlotCalories = slotTargets(slots, targets);
   const eligible = eligibleRecipes(profile);
+  // Safety/diet-safe fallback when a meal type has no liked options.
   const relaxed = eligibleRecipes(profile, { ignoreDislikes: true });
-  const favoriteIds = new Set(
-    eligible.filter((r) => profile.favorites.some((f) => f.length > 2 && `${r.title} ${r.ingredients.map((i) => i.name).join(' ')}`.toLowerCase().includes(f))).map((r) => r.id),
-  );
+  const safeById = new Map(relaxed.map((r) => [r.id, r]));
+  const favoriteIds = new Set(eligible.filter((r) => matchesFavorite(r, profile.favorites)).map((r) => r.id));
 
+  const usage = new Map();
   const days = [];
   const weekStart = new Date(startDate);
   weekStart.setHours(0, 0, 0, 0);
@@ -189,42 +221,66 @@ export function buildPlan({ profile, userId, startDate = new Date(), source = 'b
     const date = new Date(weekStart);
     date.setDate(weekStart.getDate() + d);
     const meals = [];
+    const dayIds = [];
+    let dayHasFavorite = false;
+
     for (let s = 0; s < slots.length; s++) {
       const slot = slots[s];
-      const slotCalories = Math.round((targets.calories * ({ breakfast: 0.26, lunch: 0.3, dinner: 0.34, snack: 0.12 }[slot.mealType] || 0.25)) / (profile.mealsPerDay >= 4 && slot.mealType === 'snack' ? (slots.filter((x) => x.mealType === 'snack').length) : 1));
-      let pool = eligible.filter((r) => r.mealType === slot.mealType);
-      if (!pool.length) pool = relaxed.filter((r) => r.mealType === slot.mealType);
+      const slotCalories = perSlotCalories[s];
+      const likedPool = eligible.filter((r) => r.mealType === slot.mealType);
+      const safePool = (likedPool.length ? likedPool : relaxed.filter((r) => r.mealType === slot.mealType));
+
       let chosen = null;
       const aiId = aiPicks?.[d + 1]?.[slot.mealType];
-      const aiIds = Array.isArray(aiPicks?.[d + 1]?.[slot.mealType]) ? aiPicks[d + 1][slot.mealType] : aiId ? [aiId, aiId] : null;
+      const aiIds = Array.isArray(aiId) ? aiId : aiId ? [aiId] : null;
       if (aiIds) {
         const snackIndex = slots.slice(0, s).filter((x) => x.mealType === 'snack').length;
         const wanted = aiIds[snackIndex] || aiIds[0];
-        chosen = pool.find((r) => r.id === wanted) || null;
-      }
-      if (!chosen) {
-        const recent = meals.slice(-2).map((m) => m.recipeId);
-        const context = {
-          profile, targets, slotCalories, usedIds: [...recent, ...days.flatMap((dd) => dd.meals.map((m) => m.recipeId))],
-          favorites: profile.favorites,
-        };
-        if (favoriteIds.size && d < 3 && recent.every((id) => !favoriteIds.has(id))) {
-          const favPool = pool.filter((r) => favoriteIds.has(r.id));
-          if (favPool.length) chosen = pickForSlot(favPool, context);
+        const candidate = safeById.get(wanted);
+        // Only accept AI picks that exist, match the slot and are diet/allergy safe.
+        if (candidate && candidate.mealType === slot.mealType && !dayIds.includes(candidate.id) && !usedInSlot(meals, candidate.id)) {
+          chosen = candidate;
         }
-        chosen = chosen || pickForSlot(pool, context);
+      }
+
+      const context = {
+        profile,
+        targets,
+        slotCalories,
+        usage,
+        usedIds: [dayIds[dayIds.length - 1], dayIds[dayIds.length - 2]].filter(Boolean),
+        favorites: profile.favorites,
+      };
+
+      if (!chosen) {
+        // First three days: showcase a favourite if the plan hasn't used one yet.
+        if (favoriteIds.size && d < 3 && !dayHasFavorite) {
+          const favPool = safePool.filter((r) => favoriteIds.has(r.id));
+          if (favPool.length) chosen = pickRanked(favPool, context, { excludeIds: new Set(dayIds) });
+        }
+        if (!chosen) {
+          // Prefer recipes not yet used in this plan; only repeat when the pool is exhausted.
+          const unused = safePool.filter((r) => !usage.get(r.id) && !dayIds.includes(r.id));
+          const noDayDupes = safePool.filter((r) => !dayIds.includes(r.id));
+          const pool = unused.length ? unused : noDayDupes.length ? noDayDupes : safePool;
+          chosen = pickRanked(pool, context, { excludeIds: new Set(dayIds) });
+        }
       }
       if (!chosen) continue;
+      usage.set(chosen.id, (usage.get(chosen.id) || 0) + 1);
+      dayIds.push(chosen.id);
+      if (favoriteIds.has(chosen.id)) dayHasFavorite = true;
       meals.push(mealFromRecipe(chosen, slot.label));
     }
-    days.push({ day: DAY_NAMES[d], date: date.toISOString().slice(0, 10), meals });
+
+    days.push({ day: DAY_NAMES[date.getDay()], date: localIsoDate(date), meals });
   }
 
   const plan = {
     id: crypto.randomUUID(),
     userId,
     title: `Week of ${weekStart.toLocaleDateString('en-AU', { day: 'numeric', month: 'short' })}`,
-    weekStart: weekStart.toISOString().slice(0, 10),
+    weekStart: localIsoDate(weekStart),
     createdAt: new Date().toISOString(),
     source,
     targets,
@@ -234,9 +290,17 @@ export function buildPlan({ profile, userId, startDate = new Date(), source = 'b
   return plan;
 }
 
+function usedInSlot(meals, recipeId) {
+  return meals.some((m) => m.recipeId === recipeId);
+}
+
 export function summarizePlan(plan) {
   const meals = plan.days.flatMap((d) => d.meals);
-  const weeklyCost = roundMoney(meals.reduce((sum, m) => sum + (m.costPerServing || 0), 0));
+  // Sum full-precision ingredient costs so this matches the grocery list total.
+  const weeklyCost = roundMoney(meals.reduce(
+    (sum, m) => sum + m.ingredients.reduce((s, i) => s + (Number(i.cost) || 0), 0),
+    0,
+  ));
   const avgCalories = meals.length
     ? Math.round(plan.days.reduce((sum, d) => sum + d.meals.reduce((s, m) => s + m.nutrition.calories, 0), 0) / plan.days.length)
     : 0;
@@ -255,20 +319,79 @@ export function replaceMeal({ profile, plan, dayIndex, mealIndex, mode = 'balanc
   const meal = day.meals[mealIndex];
   if (!meal) return { error: 'Meal not found' };
   const targets = plan.targets || computeTargets(profile);
-  const slot = slotsForMealsPerDay(profile.mealsPerDay).find((s) => s.mealType === meal.mealType) || { label: meal.slot, mealType: meal.mealType };
-  const pool = eligibleRecipes(profile).filter((r) => r.mealType === meal.mealType);
-  const fallbackPool = eligibleRecipes(profile, { ignoreDislikes: true }).filter((r) => r.mealType === meal.mealType);
-  const candidates = (pool.length ? pool : fallbackPool).filter((r) => r.id !== meal.recipeId);
-  const slotCalories = meal.nutrition.calories;
-  const used = plan.days.flatMap((d) => d.meals.map((m) => m.recipeId));
-  const ranked = candidates
-    .filter((r) => !excludeRecipeIds.includes(r.id))
-    .map((recipe) => ({ recipe, score: scoreRecipe(recipe, { profile, targets, slotCalories, usedIds: [...used, ...excludeRecipeIds], favorites: profile.favorites, mode }) }))
-    .sort((a, b) => b.score - a.score);
-  const next = ranked[0]?.recipe || candidates[0];
+  const slotList = slotsForMealsPerDay(profile.mealsPerDay);
+  const slotIndex = slotList.findIndex((s) => s.mealType === meal.mealType);
+  const slot = slotList[slotIndex] || { label: meal.slot, mealType: meal.mealType };
+  const allSlotTargets = slotTargets(slotList, targets);
+  const slotCalories = allSlotTargets[slotIndex >= 0 ? slotIndex : 0] || Math.round(targets.calories / slotList.length);
+
+  const liked = eligibleRecipes(profile).filter((r) => r.mealType === meal.mealType);
+  const safe = eligibleRecipes(profile, { ignoreDislikes: true }).filter((r) => r.mealType === meal.mealType);
+  const basePool = liked.length ? liked : safe;
+  const excluded = new Set([meal.recipeId, ...excludeRecipeIds]);
+  const used = new Map();
+  for (const d of plan.days) {
+    for (const m of d.meals) {
+      if (m === meal) continue; // the meal being replaced doesn't count as used
+      used.set(m.recipeId, (used.get(m.recipeId) || 0) + 1);
+    }
+  }
+  const context = {
+    profile, targets, slotCalories, usage: used,
+    usedIds: day.meals.filter((m) => m !== meal).map((m) => m.recipeId),
+    favorites: profile.favorites, mode,
+  };
+  const unused = basePool.filter((r) => !excluded.has(r.id) && !used.get(r.id));
+  const anyAlt = basePool.filter((r) => !excluded.has(r.id));
+  const pool = unused.length ? unused : anyAlt.length ? anyAlt : basePool.filter((r) => r.id !== meal.recipeId);
+  const next = pickRanked(pool, context, { randomize: mode === 'balanced' });
   if (!next) return { error: 'No alternative meals available for your dietary profile' };
   const replacement = mealFromRecipe(next, slot.label);
   return { meal: replacement, recipe: next };
+}
+
+// ─────────────── Grocery aggregation ───────────────
+// Units are grouped into mass, volume and discrete count families so e.g. tsp/tbsp/ml
+// for the same ingredient merge into one line with a sensible display unit.
+const UNIT_TABLE = {
+  g: { family: 'mass', factor: 1 },
+  kg: { family: 'mass', factor: 1000 },
+  ml: { family: 'volume', factor: 1 },
+  l: { family: 'volume', factor: 1000 },
+  tsp: { family: 'volume', factor: 5 },
+  tbsp: { family: 'volume', factor: 20 },
+  cup: { family: 'volume', factor: 250 },
+};
+
+function normalizeUnit(unit) {
+  const u = String(unit || '').trim().toLowerCase();
+  if (UNIT_TABLE[u]) return UNIT_TABLE[u];
+  return { family: `count:${u || 'each'}`, factor: 1 };
+}
+
+function tidyQty(n) {
+  const abs = Math.abs(n);
+  if (abs >= 100) return Math.round(n);
+  if (abs >= 10) return Math.round(n * 10) / 10;
+  return Math.round(n * 100) / 100;
+}
+
+function displayQuantity(baseQty, unitInfo, fallbackUnit) {
+  if (unitInfo.family === 'mass') {
+    return baseQty >= 1000
+      ? { qty: tidyQty(baseQty / 1000), unit: 'kg' }
+      : { qty: tidyQty(baseQty), unit: 'g' };
+  }
+  if (unitInfo.family === 'volume') {
+    return baseQty >= 1000
+      ? { qty: tidyQty(baseQty / 1000), unit: 'L' }
+      : { qty: tidyQty(baseQty), unit: 'ml' };
+  }
+  return { qty: tidyQty(baseQty), unit: fallbackUnit };
+}
+
+function itemKey(name, family) {
+  return `${slug(name)}-${crypto.createHash('sha1').update(`${name}|${family}`).digest('hex').slice(0, 8)}`;
 }
 
 export function buildGroceryList(plan, checks = {}) {
@@ -276,36 +399,65 @@ export function buildGroceryList(plan, checks = {}) {
   for (const day of plan.days) {
     for (const meal of day.meals) {
       for (const ing of meal.ingredients) {
-        const key = `${ing.name.toLowerCase()}|${ing.unit}`;
-        const qtyPerServing = ing.qty;
-        if (!map.has(key)) {
-          map.set(key, {
-            key: slug(key), name: ing.name, unit: ing.unit, qty: 0, cost: 0,
-            category: GROCERY_CATEGORIES.includes(ing.category) ? ing.category : 'Other', occurrences: 0,
+        if (!ing || !ing.name) continue;
+        const name = String(ing.name).trim().replace(/\s+/g, ' ');
+        const nameNorm = name.toLowerCase();
+        const unitInfo = normalizeUnit(ing.unit);
+        const mergeId = `${nameNorm}|${unitInfo.family}`;
+        const category = GROCERY_CATEGORIES.includes(ing.category) ? ing.category : 'Other';
+        if (!map.has(mergeId)) {
+          map.set(mergeId, {
+            key: itemKey(name, unitInfo.family),
+            name,
+            unit: ing.unit,
+            qty: 0,
+            costRaw: 0,
+            categoryCounts: new Map(),
+            occurrences: 0,
+            unitInfo,
           });
         }
-        const item = map.get(key);
-        item.qty = roundQty(item.qty + qtyPerServing);
-        item.cost = roundMoney(item.cost + (ing.cost || 0));
+        const item = map.get(mergeId);
+        item.qty += (Number(ing.qty) || 0) * unitInfo.factor;
+        item.costRaw += Number(ing.cost) || 0;
+        item.categoryCounts.set(category, (item.categoryCounts.get(category) || 0) + 1);
         item.occurrences += 1;
       }
     }
   }
-  const items = [...map.values()].map((item) => ({ ...item, checked: Boolean(checks[item.key]) }));
+
+  let rawTotal = 0;
+  const items = [...map.values()].map((item) => {
+    // Majority category, deterministic tie-break by grocery aisle order.
+    const category = [...item.categoryCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || GROCERY_CATEGORIES.indexOf(a[0]) - GROCERY_CATEGORIES.indexOf(b[0]))[0][0];
+    const { qty, unit } = displayQuantity(item.qty, item.unitInfo, item.unit);
+    rawTotal += item.costRaw;
+    return {
+      key: item.key,
+      name: item.name,
+      unit,
+      qty,
+      cost: roundMoney(item.costRaw),
+      category,
+      occurrences: item.occurrences,
+      checked: Boolean(checks[item.key]),
+    };
+  });
+
   const grouped = GROCERY_CATEGORIES
     .map((category) => ({ category, items: items.filter((i) => i.category === category).sort((a, b) => a.name.localeCompare(b.name)) }))
     .filter((g) => g.items.length);
-  const totalCost = roundMoney(items.reduce((sum, i) => sum + i.cost, 0));
   return {
     planId: plan.id,
     categories: grouped,
     itemCount: items.length,
     checkedCount: items.filter((i) => i.checked).length,
-    totalCost,
+    totalCost: roundMoney(rawTotal),
     budget: null,
   };
 }
 
 export function slug(text) {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return String(text).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
