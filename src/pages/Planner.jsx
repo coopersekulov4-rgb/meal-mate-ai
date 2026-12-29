@@ -81,7 +81,7 @@ export default function Planner() {
       <PageTitle
         eyebrow="AI meal planner"
         title="Your 7-day meal plan"
-        subtitle={plan ? `${plan.title} - every meal is checked against your allergies, diet and budget.` : 'Generate a personalised plan with recipes, macros and a ready-made grocery list.'}
+        text={plan ? `${plan.title} - every meal is checked against your allergies, diet and budget.` : 'Generate a personalised plan with recipes, macros and a ready-made grocery list.'}
         actions={<button type="button" className="btn btn-primary btn-lg" onClick={generate} disabled={generating || !plan}>{generating ? <><Spinner small /> Generating…</> : <><Icon name="sparkle" size={18} /> Generate new plan</>}</button>}
       />
       {error ? <div className="form-error" role="alert"><Icon name="info" size={16} /> {error}</div> : null}
