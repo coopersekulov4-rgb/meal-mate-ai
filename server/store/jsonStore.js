@@ -1,0 +1,190 @@
+// File-backed JSON store used when no Postgres DATABASE_URL is configured.
+// Writes are atomic (tmp file + rename) and serialised through a promise chain.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+const EMPTY = () => ({
+  users: [],
+  sessions: {},
+  profiles: {},
+  plans: [],
+  favorites: [],
+  groceryChecks: {},
+  messages: [],
+  subscriptions: {},
+});
+
+export function createJsonStore(filePath) {
+  let db = EMPTY();
+  let loaded = false;
+  let queue = Promise.resolve();
+
+  async function load() {
+    if (loaded) return db;
+    try {
+      const raw = await fs.readFile(filePath, 'utf8');
+      db = { ...EMPTY(), ...JSON.parse(raw) };
+    } catch (err) {
+      if (err.code !== 'ENOENT') console.warn('[store] could not read data file, starting fresh:', err.message);
+      db = EMPTY();
+      await fs.mkdir(path.dirname(filePath), { recursive: true }).catch(() => {});
+    }
+    loaded = true;
+    return db;
+  }
+
+  function persist() {
+    const snapshot = JSON.stringify(db, null, 1);
+    queue = queue.then(async () => {
+      const tmp = `${filePath}.${process.pid}.tmp`;
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(tmp, snapshot, 'utf8');
+      await fs.rename(tmp, filePath);
+    }).catch((err) => console.error('[store] persist failed:', err.message));
+    return queue;
+  }
+
+  const all = async () => { await load(); return db; };
+
+  return {
+    kind: 'file',
+
+    async findUserByEmail(email) {
+      const d = await all();
+      return d.users.find((u) => u.email === email.toLowerCase()) || null;
+    },
+    async findUserById(id) {
+      const d = await all();
+      return d.users.find((u) => u.id === id) || null;
+    },
+    async createUser({ email, passwordHash, name }) {
+      const d = await all();
+      const user = { id: crypto.randomUUID(), email: email.toLowerCase(), passwordHash, name, createdAt: new Date().toISOString() };
+      d.users.push(user);
+      await persist();
+      return user;
+    },
+
+    async createSession({ token, userId, expiresAt }) {
+      const d = await all();
+      d.sessions[token] = { userId, expiresAt };
+      await persist();
+    },
+    async getSession(token) {
+      const d = await all();
+      return d.sessions[token] || null;
+    },
+    async deleteSession(token) {
+      const d = await all();
+      delete d.sessions[token];
+      await persist();
+    },
+
+    async getProfile(userId) {
+      const d = await all();
+      return d.profiles[userId] || null;
+    },
+    async saveProfile(userId, profile) {
+      const d = await all();
+      d.profiles[userId] = { ...profile, userId, updatedAt: new Date().toISOString() };
+      await persist();
+      return d.profiles[userId];
+    },
+
+    async listPlans(userId) {
+      const d = await all();
+      return d.plans.filter((p) => p.userId === userId).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+    },
+    async getPlan(userId, planId) {
+      const d = await all();
+      return d.plans.find((p) => p.id === planId && p.userId === userId) || null;
+    },
+    async createPlan(plan) {
+      const d = await all();
+      d.plans.push(plan);
+      await persist();
+      return plan;
+    },
+    async updatePlan(userId, planId, patch) {
+      const d = await all();
+      const plan = d.plans.find((p) => p.id === planId && p.userId === userId);
+      if (!plan) return null;
+      Object.assign(plan, patch);
+      await persist();
+      return plan;
+    },
+    async deletePlan(userId, planId) {
+      const d = await all();
+      const before = d.plans.length;
+      d.plans = d.plans.filter((p) => !(p.id === planId && p.userId === userId));
+      if (d.plans.length !== before) await persist();
+      return before !== d.plans.length;
+    },
+    async countPlansSince(userId, sinceIso) {
+      const d = await all();
+      return d.plans.filter((p) => p.userId === userId && p.createdAt >= sinceIso).length;
+    },
+
+    async listFavorites(userId) {
+      const d = await all();
+      return d.favorites.filter((f) => f.userId === userId).map((f) => f.recipeId);
+    },
+    async addFavorite(userId, recipeId) {
+      const d = await all();
+      if (!d.favorites.some((f) => f.userId === userId && f.recipeId === recipeId)) {
+        d.favorites.push({ userId, recipeId, createdAt: new Date().toISOString() });
+        await persist();
+      }
+    },
+    async removeFavorite(userId, recipeId) {
+      const d = await all();
+      d.favorites = d.favorites.filter((f) => !(f.userId === userId && f.recipeId === recipeId));
+      await persist();
+    },
+
+    async getGroceryChecks(userId, planId) {
+      const d = await all();
+      return d.groceryChecks[`${userId}:${planId}`] || {};
+    },
+    async setGroceryCheck(userId, planId, itemKey, checked) {
+      const d = await all();
+      const key = `${userId}:${planId}`;
+      d.groceryChecks[key] = d.groceryChecks[key] || {};
+      if (checked) d.groceryChecks[key][itemKey] = true;
+      else delete d.groceryChecks[key][itemKey];
+      await persist();
+      return d.groceryChecks[key];
+    },
+
+    async listMessages(userId) {
+      const d = await all();
+      return d.messages.filter((m) => m.userId === userId).sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1));
+    },
+    async addMessage(message) {
+      const d = await all();
+      d.messages.push(message);
+      await persist();
+      return message;
+    },
+    async countMessagesSince(userId, sinceIso) {
+      const d = await all();
+      return d.messages.filter((m) => m.userId === userId && m.role === 'user' && m.createdAt >= sinceIso).length;
+    },
+
+    async getSubscription(userId) {
+      const d = await all();
+      return d.subscriptions[userId] || null;
+    },
+    async saveSubscription(userId, sub) {
+      const d = await all();
+      d.subscriptions[userId] = { ...sub, userId, updatedAt: new Date().toISOString() };
+      await persist();
+      return d.subscriptions[userId];
+    },
+    async findSubscriptionByStripeId(stripeSubscriptionId) {
+      const d = await all();
+      return Object.values(d.subscriptions).find((s) => s.stripeSubscriptionId === stripeSubscriptionId) || null;
+    },
+  };
+}
