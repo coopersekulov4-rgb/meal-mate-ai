@@ -47,6 +47,7 @@ test('full user journey: signup → onboarding → plan → grocery → assistan
   const health = await call('GET', '/api/health');
   assert.equal(health.status, 200);
   assert.equal(health.data.ok, true);
+  assert.equal(health.data.store, 'json');
 
   const signup = await call('POST', '/api/auth/signup', { email: 'test@example.com', password: 'SuperSecret123', name: 'Tess' });
   assert.equal(signup.status, 201);

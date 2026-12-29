@@ -48,7 +48,7 @@ export function createJsonStore(filePath) {
   const all = async () => { await load(); return db; };
 
   return {
-    kind: 'file',
+    kind: 'json',
 
     async findUserByEmail(email) {
       const d = await all();
