@@ -49,6 +49,29 @@ export function createApp({ store, env = process.env, distDir }) {
     next();
   });
 
+  // Reject state-changing API requests sent from a foreign browser origin.
+  app.use('/api', (req, res, next) => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+    const origin = req.headers.origin;
+    if (!origin) return next();
+    try {
+      const allowed = new Set();
+      if (env.APP_URL) {
+        try { allowed.add(new URL(env.APP_URL).origin); } catch { /* validated below fallback */ }
+      }
+      if (req.headers.host) {
+        allowed.add(`https://${req.headers.host}`);
+        allowed.add(`http://${req.headers.host}`);
+      }
+      if (!allowed.has(new URL(origin).origin)) {
+        return res.status(403).json({ error: 'cross_origin_blocked', message: 'Request origin is not allowed.' });
+      }
+    } catch {
+      return res.status(403).json({ error: 'cross_origin_blocked', message: 'Request origin is not allowed.' });
+    }
+    next();
+  });
+
   // ── Stripe webhook needs the raw body ───────────────────────────────
   app.post('/api/billing/webhook', express.raw({ type: 'application/json', limit: '256kb' }), async (req, res) => {
     if (!stripe || !env.STRIPE_WEBHOOK_SECRET) return res.status(503).json({ error: 'payments_not_configured' });
@@ -88,8 +111,10 @@ export function createApp({ store, env = process.env, distDir }) {
         kind: store.kind,
         persistent: store.kind === 'postgres',
         available: !unavailable,
-        degraded: store.kind !== 'postgres' || Boolean(store.degraded),
+        configured: Boolean(store.databaseConfigured),
+        degraded: store.kind !== 'postgres' || Boolean(store.degraded || unavailable),
         fallbackActive: Boolean(store.fallbackActive || store.kind !== 'postgres'),
+        fallbackReason: store.fallbackReason || null,
       },
       billing: {
         enabled: Boolean(stripe && env.STRIPE_WEBHOOK_SECRET),
@@ -150,13 +175,7 @@ export function createApp({ store, env = process.env, distDir }) {
     next();
   };
 
-  const isPremium = (sub) => {
-    if (!sub || sub.plan !== 'premium') return false;
-    const okStatus = ['active', 'trialing', 'past_due'].includes(sub.status);
-    if (!okStatus) return false;
-    if (sub.currentPeriodEnd && new Date(sub.currentPeriodEnd).getTime() < Date.now() - 3 * 86400000) return false;
-    return true;
-  };
+  const isPremium = (sub) => hasPremiumAccess(sub);
 
   const subscriptionView = (sub) => {
     const premium = isPremium(sub);
@@ -166,7 +185,7 @@ export function createApp({ store, env = process.env, distDir }) {
       interval: premium ? sub.interval || 'monthly' : null,
       premium,
       currentPeriodEnd: premium ? sub.currentPeriodEnd || null : null,
-      cancelAtPeriodEnd: Boolean(sub?.cancelAtPeriodEnd),
+      cancelAtPeriodEnd: premium ? Boolean(sub?.cancelAtPeriodEnd) : false,
       limits: premium ? null : FREE_LIMITS,
       prices: PRICES,
     };
@@ -503,7 +522,7 @@ export function createApp({ store, env = process.env, distDir }) {
   }));
 
   app.post('/api/billing/checkout', requireAuth, ah(async (req, res) => {
-    if (!stripe) {
+    if (!stripe || !env.STRIPE_WEBHOOK_SECRET) {
       return res.status(503).json({
         error: 'payments_not_configured',
         message: 'Card payments are not connected yet. Add STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in Settings → Environment variables to enable checkout.',
@@ -511,27 +530,40 @@ export function createApp({ store, env = process.env, distDir }) {
     }
     const interval = req.body?.interval === 'annual' ? 'annual' : 'monthly';
     const price = PRICES[interval];
-    const origin = env.APP_URL || req.headers.origin || `${req.headers['x-forwarded-proto'] || 'https'}://${req.headers.host}`;
+    let origin;
+    try {
+      origin = env.APP_URL
+        ? new URL(env.APP_URL).origin
+        : `${req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http')}://${req.headers.host}`;
+    } catch {
+      return res.status(500).json({ error: 'invalid_app_url', message: 'The application URL is not configured correctly.' });
+    }
     const sub = req.subscription;
-    const session = await stripe.checkout.sessions.create({
-      mode: 'subscription',
-      customer: sub?.stripeCustomerId || undefined,
-      customer_email: sub?.stripeCustomerId ? undefined : req.user.email,
-      line_items: [{
-        quantity: 1,
-        price_data: {
-          currency: price.currency,
-          unit_amount: price.amount,
-          recurring: { interval: interval === 'annual' ? 'year' : 'month' },
-          product_data: { name: `MealMate AI Premium (${interval === 'annual' ? 'annual' : 'monthly'})` },
-        },
-      }],
-      client_reference_id: req.user.id,
-      metadata: { userId: req.user.id, interval },
-      subscription_data: { metadata: { userId: req.user.id, interval } },
-      success_url: `${origin}/app/subscription?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${origin}/app/subscription?checkout=cancelled`,
-    });
+    let session;
+    try {
+      session = await stripe.checkout.sessions.create({
+        mode: 'subscription',
+        customer: sub?.stripeCustomerId || undefined,
+        customer_email: sub?.stripeCustomerId ? undefined : req.user.email,
+        line_items: [{
+          quantity: 1,
+          price_data: {
+            currency: price.currency,
+            unit_amount: price.amount,
+            recurring: { interval: interval === 'annual' ? 'year' : 'month' },
+            product_data: { name: `MealMate AI Premium (${interval === 'annual' ? 'annual' : 'monthly'})` },
+          },
+        }],
+        client_reference_id: req.user.id,
+        metadata: { userId: req.user.id, interval },
+        subscription_data: { metadata: { userId: req.user.id, interval } },
+        success_url: `${origin}/app/subscription?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: `${origin}/app/subscription?checkout=cancelled`,
+      });
+    } catch (err) {
+      console.error('[stripe] checkout session failed:', err.message);
+      return res.status(502).json({ error: 'provider_error', message: 'Stripe could not start checkout right now. Please try again.' });
+    }
     res.json({ url: session.url });
   }));
 
@@ -539,37 +571,71 @@ export function createApp({ store, env = process.env, distDir }) {
     if (!stripe) return res.status(503).json({ error: 'payments_not_configured', message: 'Card payments are not connected yet.' });
     const sessionId = String(req.query.session_id || '');
     if (!sessionId) return res.status(400).json({ error: 'invalid_input', message: 'Missing checkout session.' });
-    const session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ['subscription'] });
-    if (session.metadata?.userId !== req.user.id) return res.status(403).json({ error: 'forbidden', message: 'This checkout belongs to a different account.' });
-    if (session.status !== 'complete') return res.status(409).json({ error: 'incomplete', message: 'Checkout is not complete yet.' });
-    const stripeSub = typeof session.subscription === 'object' ? session.subscription : null;
+    let session;
+    let stripeSub = null;
+    try {
+      session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ['subscription'] });
+      if (session.metadata?.userId !== req.user.id || (session.client_reference_id && session.client_reference_id !== req.user.id)) {
+        return res.status(403).json({ error: 'forbidden', message: 'This checkout belongs to a different account.' });
+      }
+      if (session.mode && session.mode !== 'subscription') {
+        return res.status(409).json({ error: 'invalid_checkout', message: 'This checkout is not a MealMate AI Premium subscription.' });
+      }
+      if (session.status !== 'complete') return res.status(409).json({ error: 'incomplete', message: 'Checkout is not complete yet.' });
+      stripeSub = typeof session.subscription === 'object' ? session.subscription : null;
+      const stripeSubId = idOf(session.subscription);
+      if (!stripeSub && stripeSubId) stripeSub = await stripe.subscriptions.retrieve(stripeSubId);
+    } catch (err) {
+      console.error('[stripe] confirmation lookup failed:', err.message);
+      return res.status(502).json({ error: 'provider_error', message: 'Stripe could not verify this checkout right now. Please try again.' });
+    }
+    if (!stripeSub || !ENTITLED_STATUSES.has(stripeSub.status)) {
+      return res.status(409).json({ error: 'subscription_not_active', message: 'Stripe has not confirmed an active subscription for this checkout yet.' });
+    }
+    if (stripeSub.metadata?.userId && stripeSub.metadata.userId !== req.user.id) {
+      return res.status(403).json({ error: 'forbidden', message: 'This subscription belongs to a different account.' });
+    }
+    if (session.payment_status && session.payment_status !== 'paid' && stripeSub.status !== 'trialing') {
+      return res.status(409).json({ error: 'payment_incomplete', message: 'Payment has not completed yet.' });
+    }
+    const existing = await store.findSubscriptionByStripeId(stripeSub.id);
+    if (existing && existing.userId !== req.user.id) {
+      return res.status(409).json({ error: 'subscription_conflict', message: 'This Stripe subscription is already linked to another account.' });
+    }
     const sub = await store.saveSubscription(req.user.id, {
       plan: 'premium',
-      status: stripeSub?.status === 'active' || stripeSub?.status === 'trialing' ? stripeSub.status : 'active',
-      interval: session.metadata?.interval || 'monthly',
-      stripeCustomerId: typeof session.customer === 'string' ? session.customer : session.customer?.id,
-      stripeSubscriptionId: stripeSub?.id || (typeof session.subscription === 'string' ? session.subscription : null),
-      currentPeriodEnd: stripeSub?.current_period_end ? new Date(stripeSub.current_period_end * 1000).toISOString() : null,
+      status: stripeSub.status,
+      interval: subscriptionInterval(stripeSub, session.metadata?.interval),
+      stripeCustomerId: idOf(session.customer) || idOf(stripeSub.customer),
+      stripeSubscriptionId: stripeSub.id,
+      currentPeriodEnd: subscriptionPeriodEnd(stripeSub),
+      cancelAtPeriodEnd: Boolean(stripeSub.cancel_at_period_end),
     });
     res.json({ subscription: subscriptionView(sub) });
   }));
 
   app.post('/api/billing/cancel', requireAuth, ah(async (req, res) => {
-    if (!stripe || !req.subscription?.stripeSubscriptionId) {
+    if (!stripe) {
+      return res.status(503).json({ error: 'payments_not_configured', message: 'Card payments are not connected yet.' });
+    }
+    if (!req.subscription?.stripeSubscriptionId) {
       return res.status(400).json({ error: 'no_active_subscription', message: 'There is no paid Stripe subscription to cancel on this account.' });
     }
+    let updated;
     try {
-      const updated = await stripe.subscriptions.update(req.subscription.stripeSubscriptionId, { cancel_at_period_end: true });
-      const sub = await store.saveSubscription(req.user.id, {
-        ...req.subscription,
-        cancelAtPeriodEnd: Boolean(updated.cancel_at_period_end),
-        currentPeriodEnd: updated.current_period_end ? new Date(updated.current_period_end * 1000).toISOString() : req.subscription.currentPeriodEnd,
-      });
-      res.json({ subscription: subscriptionView({ ...sub, cancelAtPeriodEnd: true }) });
+      updated = await stripe.subscriptions.update(req.subscription.stripeSubscriptionId, { cancel_at_period_end: true });
     } catch (err) {
       console.error('[stripe] cancel failed:', err.message);
-      res.status(502).json({ error: 'provider_error', message: 'Stripe could not update the subscription right now. Please try again.' });
+      return res.status(502).json({ error: 'provider_error', message: 'Stripe could not update the subscription right now. Please try again.' });
     }
+    const sub = await store.saveSubscription(req.user.id, {
+      ...req.subscription,
+      status: ENTITLED_STATUSES.has(updated.status) ? updated.status : req.subscription.status,
+      interval: subscriptionInterval(updated, req.subscription.interval),
+      cancelAtPeriodEnd: Boolean(updated.cancel_at_period_end),
+      currentPeriodEnd: subscriptionPeriodEnd(updated) || req.subscription.currentPeriodEnd,
+    });
+    res.json({ subscription: subscriptionView(sub) });
   }));
 
   // ─────────────── Static client ───────────────
@@ -592,8 +658,25 @@ export function createApp({ store, env = process.env, distDir }) {
   app.use((req, res) => res.status(404).json({ error: 'not_found', message: 'Not found.' }));
   app.use((err, req, res, next) => {
     if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'invalid_json', message: 'Request body was not valid JSON.' });
-    console.error('[api] unhandled error:', err?.message || err);
+    if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'payload_too_large', message: 'Request body is too large.' });
     if (res.headersSent) return next(err);
+    if (err?.code === 'database_unavailable' || err?.status === 503) {
+      console.error('[api] database unavailable:', err?.cause?.message || err?.message || err);
+      return res.status(503).json({ error: 'database_unavailable', message: 'Our database is temporarily unavailable. Please try again shortly.' });
+    }
+    const storageCodes = new Set(['EACCES', 'EPERM', 'ENOSPC', 'EROFS', 'EDQUOT', 'EIO', 'ENOTDIR']);
+    if (storageCodes.has(String(err?.code || ''))) {
+      console.error('[api] storage unavailable:', err.message);
+      return res.status(503).json({ error: 'storage_unavailable', message: 'Saved data is temporarily unavailable. Please try again shortly.' });
+    }
+    if (err?.code === '23505') {
+      return res.status(409).json({ error: 'conflict', message: 'That record already exists.' });
+    }
+    if (String(err?.type || err?.name || '').startsWith('Stripe')) {
+      console.error('[api] billing provider error:', err.message);
+      return res.status(502).json({ error: 'provider_error', message: 'The payment provider could not complete this request right now.' });
+    }
+    console.error('[api] unhandled error:', err?.message || err);
     res.status(500).json({ error: 'server_error', message: 'Something went wrong on our side. Please try again.' });
   });
 
@@ -648,39 +731,110 @@ function subscriptionView(sub) {
   return { ...base, premium: hasPremiumAccess(base) };
 }
 
+export const ENTITLED_STATUSES = new Set(['active', 'trialing']);
+
+export function normalizeInterval(value) {
+  const normalized = String(value || '').toLowerCase();
+  return ['year', 'annual', 'annually'].includes(normalized) ? 'annual' : 'monthly';
+}
+
+function subscriptionInterval(subscription, fallback) {
+  return normalizeInterval(
+    subscription?.metadata?.interval
+    || fallback
+    || subscription?.items?.data?.[0]?.price?.recurring?.interval
+    || 'monthly',
+  );
+}
+
+function subscriptionPeriodEnd(subscription) {
+  const raw = subscription?.current_period_end
+    ?? Math.max(0, ...(subscription?.items?.data || []).map((item) => Number(item?.current_period_end) || 0));
+  if (!raw) return null;
+  const date = new Date(Number(raw) * 1000);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+function idOf(value) {
+  return typeof value === 'string' ? value : value?.id || null;
+}
+
 function publicUser(user) {
   return { id: user.id, email: user.email, name: user.name, createdAt: user.createdAt };
 }
 
-async function handleStripeEvent(store, event) {
+export async function handleStripeEvent(store, event, stripe) {
   const type = event.type;
   const obj = event.data?.object || {};
-  if (type === 'checkout.session.completed') {
+
+  if (type === 'checkout.session.completed' || type === 'checkout.session.async_payment_succeeded') {
+    if (obj.mode && obj.mode !== 'subscription') return;
     const userId = obj.metadata?.userId || obj.client_reference_id;
     if (!userId) return;
+    if (!(await store.findUserById(userId))) return;
+    let stripeSub = typeof obj.subscription === 'object' ? obj.subscription : null;
+    const stripeSubId = idOf(obj.subscription);
+    if (!stripeSub && stripeSubId && stripe) stripeSub = await stripe.subscriptions.retrieve(stripeSubId);
+    if (!stripeSub || !ENTITLED_STATUSES.has(stripeSub.status)) return;
+    if (stripeSub.metadata?.userId && stripeSub.metadata.userId !== userId) return;
+    if (obj.payment_status && obj.payment_status !== 'paid' && stripeSub.status !== 'trialing') return;
+    const existing = await store.findSubscriptionByStripeId(stripeSub.id);
+    if (existing && existing.userId !== userId) {
+      console.warn('[stripe] ignored event for subscription linked to a different account');
+      return;
+    }
     await store.saveSubscription(userId, {
       plan: 'premium',
-      status: 'active',
-      interval: obj.metadata?.interval || 'monthly',
-      stripeCustomerId: typeof obj.customer === 'string' ? obj.customer : obj.customer?.id,
-      stripeSubscriptionId: typeof obj.subscription === 'string' ? obj.subscription : obj.subscription?.id,
-      currentPeriodEnd: obj.subscription?.current_period_end ? new Date(obj.subscription.current_period_end * 1000).toISOString() : null,
+      status: stripeSub.status,
+      interval: subscriptionInterval(stripeSub, obj.metadata?.interval),
+      stripeCustomerId: idOf(obj.customer) || idOf(stripeSub.customer),
+      stripeSubscriptionId: stripeSub.id,
+      currentPeriodEnd: subscriptionPeriodEnd(stripeSub),
+      cancelAtPeriodEnd: Boolean(stripeSub.cancel_at_period_end),
     });
     return;
   }
-  if (type === 'customer.subscription.updated' || type === 'customer.subscription.deleted') {
-    const existing = await store.findSubscriptionByStripeId(obj.id);
+
+  if (type === 'customer.subscription.created' || type === 'customer.subscription.updated' || type === 'customer.subscription.deleted') {
+    const existing = obj.id ? await store.findSubscriptionByStripeId(obj.id) : null;
     const userId = existing?.userId || obj.metadata?.userId;
     if (!userId) return;
-    const active = ['active', 'trialing', 'past_due'].includes(obj.status) && type !== 'customer.subscription.deleted';
+    if (!(await store.findUserById(userId))) return;
+    if (existing && existing.userId !== userId) return;
+    const current = await store.getSubscription(userId);
+    if (current?.stripeSubscriptionId && obj.id && current.stripeSubscriptionId !== obj.id) return;
+    const inactive = type === 'customer.subscription.deleted' || obj.status === 'canceled';
+    const active = !inactive && ENTITLED_STATUSES.has(obj.status);
     await store.saveSubscription(userId, {
       plan: active ? 'premium' : 'free',
-      status: obj.status || (active ? 'active' : 'canceled'),
-      interval: existing?.interval || obj.metadata?.interval || 'monthly',
-      stripeCustomerId: existing?.stripeCustomerId || (typeof obj.customer === 'string' ? obj.customer : obj.customer?.id),
-      stripeSubscriptionId: obj.id,
-      currentPeriodEnd: obj.current_period_end ? new Date(obj.current_period_end * 1000).toISOString() : existing?.currentPeriodEnd || null,
-      cancelAtPeriodEnd: Boolean(obj.cancel_at_period_end),
+      status: inactive ? 'canceled' : obj.status || 'inactive',
+      interval: subscriptionInterval(obj, existing?.interval),
+      stripeCustomerId: existing?.stripeCustomerId || idOf(obj.customer),
+      stripeSubscriptionId: obj.id || existing?.stripeSubscriptionId,
+      currentPeriodEnd: subscriptionPeriodEnd(obj) || existing?.currentPeriodEnd || null,
+      cancelAtPeriodEnd: inactive ? false : Boolean(obj.cancel_at_period_end),
+    });
+    return;
+  }
+
+  if (['invoice.paid', 'invoice.payment_succeeded', 'invoice.payment_failed'].includes(type)) {
+    const stripeSubId = idOf(obj.subscription);
+    if (!stripeSubId || !stripe) return;
+    const stripeSub = await stripe.subscriptions.retrieve(stripeSubId);
+    const existing = await store.findSubscriptionByStripeId(stripeSub.id);
+    const userId = existing?.userId || stripeSub.metadata?.userId;
+    if (!userId || !(await store.findUserById(userId))) return;
+    const current = await store.getSubscription(userId);
+    if (current?.stripeSubscriptionId && current.stripeSubscriptionId !== stripeSub.id) return;
+    const active = ENTITLED_STATUSES.has(stripeSub.status);
+    await store.saveSubscription(userId, {
+      plan: active ? 'premium' : 'free',
+      status: stripeSub.status || (active ? 'active' : 'inactive'),
+      interval: subscriptionInterval(stripeSub, existing?.interval),
+      stripeCustomerId: existing?.stripeCustomerId || idOf(stripeSub.customer),
+      stripeSubscriptionId: stripeSub.id,
+      currentPeriodEnd: subscriptionPeriodEnd(stripeSub) || existing?.currentPeriodEnd || null,
+      cancelAtPeriodEnd: active ? Boolean(stripeSub.cancel_at_period_end) : false,
     });
   }
 }
