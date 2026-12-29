@@ -31,7 +31,7 @@ test('plan covers 7 real weekdays with realistic meals, ingredients and estimate
     assert.equal(new Set(day.meals.map((m) => m.recipeId)).size, day.meals.length);
     for (const meal of day.meals) {
       assert.ok(meal.title && meal.ingredients.length > 0);
-      assert.ok(Array.isArray(meal.instructions) && meal.instructions.length > 0);
+      assert.ok(Array.isArray(meal.steps) && meal.steps.length > 0);
       assert.ok(meal.prepTime >= 0 && meal.cookTime >= 0);
       assert.ok(meal.nutrition.calories > 0 && meal.nutrition.protein >= 0 && meal.nutrition.carbs >= 0 && meal.nutrition.fat >= 0);
       for (const ing of meal.ingredients) {
