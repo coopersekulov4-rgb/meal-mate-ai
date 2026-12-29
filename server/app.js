@@ -476,8 +476,8 @@ export function createApp({ store, env = process.env, distDir }) {
       client_reference_id: req.user.id,
       metadata: { userId: req.user.id, interval },
       subscription_data: { metadata: { userId: req.user.id, interval } },
-      success_url: `${origin}/subscription?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${origin}/subscription?checkout=cancelled`,
+      success_url: `${origin}/app/subscription?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${origin}/app/subscription?checkout=cancelled`,
     });
     res.json({ url: session.url });
   }));
