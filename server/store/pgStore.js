@@ -124,15 +124,24 @@ export class DatabaseUnavailableError extends Error {
   }
 }
 
-function wrapDatabaseErrors(raw) {
-  const wrapped = {};
+export function wrapDatabaseErrors(raw) {
+  const wrapped = { unavailable: false, lastError: null };
   for (const [key, value] of Object.entries(raw)) {
     if (typeof value !== 'function') { wrapped[key] = value; continue; }
     wrapped[key] = async (...args) => {
       try {
-        return await value.apply(raw, args);
+        const result = await value.apply(raw, args);
+        wrapped.unavailable = false;
+        wrapped.lastError = null;
+        wrapped.databaseStatus = 'connected';
+        return result;
       } catch (err) {
-        if (isDatabaseConnectionError(err)) throw new DatabaseUnavailableError(err);
+        if (isDatabaseConnectionError(err)) {
+          wrapped.unavailable = true;
+          wrapped.lastError = String(err.code || 'connection_error');
+          wrapped.databaseStatus = 'unavailable';
+          throw new DatabaseUnavailableError(err);
+        }
         throw err;
       }
     };
