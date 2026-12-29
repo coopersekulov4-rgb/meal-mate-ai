@@ -146,14 +146,10 @@ test('file store updates display name and clears assistant messages', async () =
     const updated = await store.updateUserName(user.id, 'Anna');
     assert.equal(updated.name, 'Anna');
     assert.equal((await store.findUserById(user.id)).name, 'Anna');
-    if (typeof store.addMessage === 'function') {
-      await store.addMessage({ userId: user.id, role: 'user', content: 'hello', meta: null });
-      assert.ok((await store.getMessages(user.id, 50)).length >= 1);
-    }
+    await store.addMessage({ id: 'm1', userId: user.id, role: 'user', content: 'hello', meta: null, createdAt: new Date().toISOString() });
+    assert.equal((await store.listMessages(user.id)).length, 1);
     await store.clearMessages(user.id);
-    if (typeof store.getMessages === 'function') {
-      assert.equal((await store.getMessages(user.id, 50)).length, 0);
-    }
+    assert.equal((await store.listMessages(user.id)).length, 0);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
