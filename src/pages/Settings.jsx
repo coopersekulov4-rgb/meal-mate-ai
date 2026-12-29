@@ -66,7 +66,7 @@ export default function Settings() {
             <span>Membership</span>
             <p className="readonly">
               {isPremium
-                ? `Premium${subscription?.interval === 'year' ? ' · Annual' : subscription?.interval === 'month' ? ' · Monthly' : ''}`
+                ? `Premium${['annual', 'year'].includes(subscription?.interval) ? ' · Annual' : ['monthly', 'month'].includes(subscription?.interval) ? ' · Monthly' : ''}`
                 : 'Free plan'}
             </p>
             <Link to="/app/subscription" className="btn btn-outline btn-sm" style={{ marginTop: 8 }}>Manage subscription</Link>
