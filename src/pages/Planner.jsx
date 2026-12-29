@@ -138,7 +138,7 @@ export default function Planner() {
                 <NutritionFacts totals={dayTotals} targets={plan.targets} />
                 <hr className="divider" />
                 <Link to="/app/grocery" className="btn btn-outline btn-block"><Icon name="cart" size={16} /> Shopping list for this week</Link>
-                <talk to="/app/assistant" className="btn btn-ghost btn-block"><Icon name="chat" size={16} /> Ask for changes</talk>
+                <Link to="/app/assistant" className="btn btn-ghost btn-block"><Icon name="chat" size={16} /> Ask for changes</Link>
                 <p className="fine-print">Anything you don’t like? Replace a single meal, tweak your preferences in Settings, or ask the assistant to rebuild part of the week.</p>
               </div>
             </aside>
