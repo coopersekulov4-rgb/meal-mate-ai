@@ -82,10 +82,10 @@ test('full user journey: signup → onboarding → plan → grocery → assistan
   assert.ok(plan.grocery && plan.grocery.categories?.length > 0, 'grocery categories present');
   for (const day of plan.days) {
     for (const meal of day.meals) {
-      const r = meal.recipe;
-      assert.ok(!(r.allergens || []).includes('peanuts'), `${r.title} must not contain allergens`);
-      assert.ok(r.dietTags.includes('vegetarian'), `${r.title} must be vegetarian`);
-      assert.ok(!/mushroom/i.test(r.title), `${r.title} must not use dislikes`);
+      assert.ok(meal.title && meal.recipeId, 'meal has title and recipeId');
+      assert.ok(!(meal.allergens || []).includes('peanuts'), `${meal.title} must not contain allergens`);
+      assert.ok(meal.dietTags.includes('vegetarian'), `${meal.title} must be vegetarian`);
+      assert.ok(!/mushroom/i.test(meal.title), `${meal.title} must not use dislikes`);
     }
   }
 
