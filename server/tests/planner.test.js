@@ -162,7 +162,7 @@ test('server returns meaningful HTML shell for public routes', async () => {
   await fs.writeFile(path.join(distDir, 'index.html'), '<!doctype html><html><body><div id="root"></div><script type="module" src="/assets/app.js"></script></body></html>');
   const store = createJsonStore(path.join(dir, 'db.json'));
   const app = createApp({ store, env: { COOKIE_SECURE: 'false' }, distDir });
-  const server = await new Promise((resolve) => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
+  const server = await new Promise((resolve) => { const s = app.listen(0, '0.0.0.0', () => resolve(s)); });
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
     const home = await fetch(`${base}/`);
