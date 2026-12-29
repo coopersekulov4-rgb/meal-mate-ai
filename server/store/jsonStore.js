@@ -66,6 +66,15 @@ export function createJsonStore(filePath) {
       return user;
     },
 
+    async updateUserName(userId, name) {
+      const d = await all();
+      const user = d.users.find((u) => u.id === userId);
+      if (!user) return null;
+      user.name = name;
+      await persist();
+      return user;
+    },
+
     async createSession({ token, userId, expiresAt }) {
       const d = await all();
       d.sessions[token] = { userId, expiresAt };
@@ -170,6 +179,12 @@ export function createJsonStore(filePath) {
     async countMessagesSince(userId, sinceIso) {
       const d = await all();
       return d.messages.filter((m) => m.userId === userId && m.role === 'user' && m.createdAt >= sinceIso).length;
+    },
+    async clearMessages(userId) {
+      const d = await all();
+      const before = d.messages.length;
+      d.messages = d.messages.filter((m) => m.userId !== userId);
+      if (d.messages.length !== before) await persist();
     },
 
     async getSubscription(userId) {

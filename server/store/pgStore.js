@@ -1,5 +1,6 @@
 // Postgres store (used when DATABASE_URL / Supabase connection is configured).
 import pg from 'pg';
+import crypto from 'node:crypto';
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS mm_users (
@@ -32,8 +33,8 @@ const SCHEMA = [
      PRIMARY KEY (user_id, recipe_id)
    )`,
   `CREATE TABLE IF NOT EXISTS mm_grocery_checks (
-     user_id text NOT NULL,
-     plan_id text NOT NULL,
+     user_id text NOT NULL REFERENCES mm_users(id) ON DELETE CASCADE,
+     plan_id text NOT NULL REFERENCES mm_plans(id) ON DELETE CASCADE,
      item_key text NOT NULL,
      PRIMARY KEY (user_id, plan_id, item_key)
    )`,
@@ -93,6 +94,12 @@ export async function createPgStore(pool) {
         [id, email.toLowerCase(), passwordHash, name],
       );
       return { id, email: email.toLowerCase(), passwordHash, name, createdAt: iso(rows[0].created_at) };
+    },
+
+    async updateUserName(userId, name) {
+      await pool.query('UPDATE mm_users SET name = $2 WHERE id = $1', [userId, name]);
+      const { rows } = await pool.query('SELECT * FROM mm_users WHERE id = $1', [userId]);
+      return rows[0] ? { id: rows[0].id, email: rows[0].email, passwordHash: rows[0].password_hash, name: rows[0].name, createdAt: iso(rows[0].created_at) } : null;
     },
 
     async createSession({ token, userId, expiresAt }) {
@@ -186,6 +193,9 @@ export async function createPgStore(pool) {
     async countMessagesSince(userId, sinceIso) {
       const { rows } = await pool.query("SELECT count(*)::int AS n FROM mm_messages WHERE user_id = $1 AND role = 'user' AND created_at >= $2", [userId, sinceIso]);
       return rows[0].n;
+    },
+    async clearMessages(userId) {
+      await pool.query('DELETE FROM mm_messages WHERE user_id = $1', [userId]);
     },
 
     async getSubscription(userId) {
