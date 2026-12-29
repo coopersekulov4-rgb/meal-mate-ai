@@ -21,10 +21,10 @@ export const PRICES = {
 
 const FREE_LIMITS = { plansPerWeek: 1, favorites: 8, assistantPerDay: 5, mealSwaps: false };
 
-export function createApp({ store, env = process.env, distDir }) {
+export function createApp({ store, env = process.env, distDir, stripe: providedStripe = null }) {
   const app = express();
-  let stripe = null;
-  if (env.STRIPE_SECRET_KEY) {
+  let stripe = providedStripe;
+  if (!stripe && env.STRIPE_SECRET_KEY) {
     try {
       stripe = new Stripe(env.STRIPE_SECRET_KEY);
     } catch (err) {
@@ -98,10 +98,26 @@ export function createApp({ store, env = process.env, distDir }) {
     next();
   });
 
+  // Fail closed when a previously healthy store becomes unavailable. Health
+  // remains reachable so the platform and operators can observe recovery.
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/health') return next();
+    if (store.unavailable) {
+      return res.status(503).json({
+        error: 'database_unavailable',
+        message: 'Our database is temporarily unavailable. Please try again shortly.',
+      });
+    }
+    next();
+  });
+
   const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
   // ── Operational health ─────────────────────────────────────────────
-  app.get('/api/health', (req, res) => {
+  app.get('/api/health', ah(async (req, res) => {
+    if (store.kind === 'postgres' && typeof store.ping === 'function') {
+      try { await store.ping(); } catch { /* unavailable flag is set by the wrapped store */ }
+    }
     const unavailable = Boolean(store.unavailable);
     const body = {
       ok: !unavailable,
@@ -127,7 +143,7 @@ export function createApp({ store, env = process.env, distDir }) {
       time: new Date().toISOString(),
     };
     res.status(unavailable ? 503 : 200).json(body);
-  });
+  }));
 
   // ── Lightweight in-memory rate limiter ─────────────────────────────
   const hits = new Map();
@@ -144,6 +160,7 @@ export function createApp({ store, env = process.env, distDir }) {
 
   // ── Session loading ───────────────────────────────────────────────
   const optionalAuth = ah(async (req, res, next) => {
+    if (req.path === '/health') return next();
     req.user = null; req.subscription = null;
     const token = parseCookies(req.headers.cookie || '')[SESSION_COOKIE];
     if (token) {
