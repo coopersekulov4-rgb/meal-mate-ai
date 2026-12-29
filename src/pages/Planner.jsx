@@ -21,20 +21,35 @@ export default function Planner() {
   const [paywall, setPaywall] = useState(null);
   const [dayIndex, setDayIndex] = useState(() => {
     const d = Number(params.get('day'));
-    return Number.isInteger(d) && d >= 0 && d <= 6 ? d : new Date().getDay() === 0 ? 6 : new Date().getDay() - 1;
+    return params.get('day') !== null && Number.isInteger(d) && d >= 0 && d <= 6 ? d : 0;
   });
 
   const load = useCallback(async () => {
     try { const data = await api('/plans/current'); setPlan(data.plan); } catch (err) { setError(err.message); } finally { setLoading(false); }
   }, []);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { setDayIndex(dayIndex); }, [dayIndex]);
+  // Keep the selected day in sync with the URL (deep links from the dashboard) and,
+  // on first load, jump to today's date inside the current plan.
+  useEffect(() => {
+    const raw = params.get('day');
+    const d = Number(raw);
+    if (raw !== null && Number.isInteger(d) && d >= 0 && d <= 6 && d !== dayIndex) setDayIndex(d);
+  }, [params, dayIndex]);
+  useEffect(() => {
+    if (!plan || params.get('day') !== null) return;
+    const idx = plan.days.findIndex((d) => d.date === todayISO());
+    if (idx >= 0 && idx !== dayIndex) setDayIndex(idx);
+  }, [plan, dayIndex, params]);
 
   const generate = async () => {
     setGenerating(true); setError('');
     try {
       const data = await api('/plans/generate', { method: 'POST', body: {} });
       setPlan(data.plan);
+      const todayIdx = data.plan.days.findIndex((d) => d.date === todayISO());
+      const nextDay = todayIdx >= 0 ? todayIdx : 0;
+      setDayIndex(nextDay);
+      setParams({ day: nextDay }, { replace: true });
       pushToast(data.plan.source === 'ai' ? 'New AI-generated week ready.' : 'New week ready.', 'success');
     } catch (err) {
       if (err.code === 'paywall') setPaywall('generate'); else setError(err.message);

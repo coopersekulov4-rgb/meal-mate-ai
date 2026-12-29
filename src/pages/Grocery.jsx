@@ -29,16 +29,30 @@ export default function Grocery() {
   }, [pushToast]);
   useEffect(() => { load(); }, [load]);
 
+  const setItemChecked = (state, key, checked) => {
+    if (!state) return state;
+    let checkedCount = 0;
+    const categories = state.categories.map((c) => ({
+      ...c,
+      items: c.items.map((i) => {
+        const next = i.key === key ? { ...i, checked } : i;
+        if (next.checked) checkedCount += 1;
+        return next;
+      }),
+    }));
+    return { ...state, categories, checkedCount };
+  };
+
   const toggleItem = async (item) => {
     if (!plan) return;
+    const nextChecked = !item.checked;
     setBusyKey(item.key);
-    const optimistic = { ...grocery, categories: grocery.categories.map((c) => ({ ...c, items: c.items.map((i) => (i.key === item.key ? { ...i, checked: !item.checked } : i)) })) };
-    setGrocery(optimistic);
+    setGrocery((current) => setItemChecked(current, item.key, nextChecked));
     try {
-      const res = await api(`/plans/${plan.id}/grocery/${encodeURIComponent(item.key)}`, { method: 'PATCH', body: { checked: !item.checked } });
+      const res = await api(`/plans/${plan.id}/grocery/${encodeURIComponent(item.key)}`, { method: 'PATCH', body: { checked: nextChecked } });
       setGrocery(res.grocery);
     } catch (err) {
-      setGrocery(grocery);
+      setGrocery((current) => setItemChecked(current, item.key, item.checked));
       pushToast(err.message, 'error');
     } finally {
       setBusyKey(null);

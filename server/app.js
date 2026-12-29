@@ -530,7 +530,9 @@ export function createApp({ store, env = process.env, distDir }) {
     if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'not_found', message: 'Endpoint not found.' });
     if (!fs.existsSync(indexFile)) return res.status(503).send('Client build missing. Run npm run build.');
     res.setHeader('Cache-Control', 'no-cache');
-    res.sendFile(indexFile);
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    const template = fs.readFileSync(indexFile, 'utf8');
+    res.send(template.replace('<div id="root"></div>', `<div id="root">${renderShell(req.path)}</div>`));
   });
 
   // ─────────────── Errors ───────────────
@@ -543,6 +545,33 @@ export function createApp({ store, env = process.env, distDir }) {
   });
 
   return app;
+}
+
+// Server-rendered shell so crawlers, link previews and no-JS clients get meaningful
+// HTML on public routes. The React client replaces this content once it mounts.
+function renderShell(pathname) {
+  const nav = '<header><a href="/"><strong>MealMate AI</strong></a> · <a href="/#features">Features</a> · <a href="/#pricing">Pricing</a> · <a href="/login">Log in</a> · <a href="/signup">Get started free</a></header>';
+  if (pathname === '/') {
+    return `${nav}<main>
+<h1>Your entire week of eating, planned by AI.</h1>
+<p>MealMate AI builds a personalised 7-day meal plan, recipes, grocery list and estimated nutrition targets around your fitness goals, food allergies, dietary preferences and weekly grocery budget.</p>
+<p><a href="/signup">Sign up free</a> · <a href="/login">Log in</a></p>
+<section id="features"><h2>Everything you need to eat well all week</h2>
+<h3>AI meal planner</h3><p>Seven-day plans with breakfast, lunch, dinner and snacks. Every recipe includes ingredients, quantities, cooking instructions, preparation times and estimated calories, protein, carbs and fat. Regenerate the week or replace individual meals anytime.</p>
+<h3>Grocery list</h3><p>Ingredients from your weekly meal plan are combined automatically, organised by grocery category and priced with estimated shopping costs so you can tick items off as you shop.</p>
+<h3>Recipe library</h3><p>Search, filter and save favourite recipes across vegetarian, vegan, pescatarian, gluten-free and dairy-free diets, with full cooking instructions and nutrition estimates.</p>
+<h3>AI food assistant</h3><p>Ask for cheaper meals, high-protein alternatives, recipes from ingredients you already have, or swaps for meals you don't feel like.</p></section>
+<section id="pricing"><h2>Simple pricing</h2>
+<p><strong>Free</strong> — limited meal plans and core features at $0.</p>
+<p><strong>Premium monthly</strong> — $9.99 AUD per month for unlimited meal plans, advanced personalisation and AI assistance.</p>
+<p><strong>Premium annual</strong> — $79.99 AUD per year for unlimited meal plans, advanced personalisation and AI assistance.</p>
+<p><a href="/signup">Create your account</a></p></section>
+<p><small>Nutrition and shopping costs are estimates only.</small></p>
+</main>`;
+  }
+  if (pathname === '/signup') return `${nav}<main><h1>Create your account</h1><p>Start with a free personalised 7-day meal plan. Tell us your goals, diet, allergies and budget in a short onboarding.</p><p><a href="/login">Already have an account? Log in</a></p></main>`;
+  if (pathname === '/login') return `${nav}<main><h1>Welcome back</h1><p>Log in to your meal plans, grocery list and assistant.</p><p><a href="/signup">New to MealMate AI? Create your account</a></p></main>`;
+  return '<p>MealMate AI — your week of eating, planned by AI. Loading your workspace…</p>';
 }
 
 function publicUser(user) {

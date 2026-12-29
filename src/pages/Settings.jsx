@@ -1,11 +1,12 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api.js';
 import { useApp } from '../state/AppContext.jsx';
 import PreferenceForm from '../components/PreferenceForm.jsx';
 import { EstimateNote, Icon, NutritionFacts, PageTitle } from '../components/ui.jsx';
 
 export default function Settings() {
-  const { user, profile, saveProfile, pushToast, refresh, meta } = useApp();
+  const { user, profile, subscription, isPremium, saveProfile, pushToast, refresh } = useApp();
   const [saving, setSaving] = useState(false);
   const [name, setName] = useState(user?.name || '');
   const [savingName, setSavingName] = useState(false);
@@ -63,7 +64,12 @@ export default function Settings() {
           </div>
           <div className="field">
             <span>Membership</span>
-            <p className="readonly">{profile ? '' : ''}{meta ? '' : ''}See the Subscription page to manage your plan.</p>
+            <p className="readonly">
+              {isPremium
+                ? `Premium${subscription?.interval === 'year' ? ' · Annual' : subscription?.interval === 'month' ? ' · Monthly' : ''}`
+                : 'Free plan'}
+            </p>
+            <Link to="/app/subscription" className="btn btn-outline btn-sm" style={{ marginTop: 8 }}>Manage subscription</Link>
           </div>
         </div>
 

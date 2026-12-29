@@ -20,9 +20,10 @@ export default function Recipes() {
   const [viewing, setViewing] = useState(null);
   const [paywallMessage, setPaywallMessage] = useState(null);
   const [busyId, setBusyId] = useState(null);
-  const debounce = useRef(null);
+  const requestId = useRef(0);
 
   const load = useCallback(async () => {
+    const rid = ++requestId.current;
     const qs = new URLSearchParams();
     if (q.trim()) qs.set('q', q.trim());
     if (diet) qs.set('diet', diet);
@@ -31,21 +32,20 @@ export default function Recipes() {
     if (favouritesOnly) qs.set('favourites', '1');
     try {
       const data = await api(`/recipes${qs.toString() ? `?${qs}` : ''}`);
-      setRecipes(data.recipes);
+      // Ignore stale responses when filters changed while a request was in flight.
+      if (rid === requestId.current) setRecipes(data.recipes);
     } catch (err) {
-      pushToast(err.message, 'error');
+      if (rid === requestId.current) pushToast(err.message, 'error');
     } finally {
-      setLoading(false);
+      if (rid === requestId.current) setLoading(false);
     }
   }, [q, diet, mealType, maxCost, favouritesOnly, pushToast]);
 
-  useEffect(() => { load(); }, [load]);
+  // Single debounced loader: typing waits 250ms, filter changes run immediately.
   useEffect(() => {
-    clearTimeout(debounce.current);
-    debounce.current = setTimeout(() => load(), 250);
-    return () => clearTimeout(debounce.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q]);
+    const timer = setTimeout(load, q.trim() ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [load, q]);
 
   const toggleFavourite = async (recipe) => {
     setBusyId(recipe.id);
