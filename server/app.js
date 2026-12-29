@@ -657,7 +657,6 @@ function runBuiltinAssistant({ profile, plan, slots, message, catalogue }) {
   if (/(cheaper|cut cost|save money|lower (the )?cost|budget|expensive)/.test(text)) {
     if (!hasPlan) return { reply: `I don't have a meal plan to trim yet. Generate a plan first and I can swap in cheaper, high-value meals — my budget target for you is about $${budget} a week.`, action: { type: 'none' } };
     const swapable = ['lunch', 'dinner'].find((t) => planSummary.some((m) => m.mealType === t));
-    const result = runBuiltinAssistant({ profile, plan, slots, message: `make ${swapable} cheaper`, catalogue });
     const over = weeklyCost > budget;
     return {
       reply: `Here's how to trim costs: ${over ? `your plan is currently estimated at about $${weeklyCost.toFixed(2)} for the week, above your $${budget} target, so I've ` : `your plan is estimated at about $${weeklyCost.toFixed(2)} for the week, under your $${budget} target, and I've `}swapped your main meals for lower-cost, high-nutrition options. Cheapest staples in rotation: lentils, chickpeas, rolled oats and frozen vegetables. Costs are estimates only.`,
