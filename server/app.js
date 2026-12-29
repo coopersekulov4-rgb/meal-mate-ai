@@ -23,7 +23,14 @@ const FREE_LIMITS = { plansPerWeek: 1, favorites: 8, assistantPerDay: 5, mealSwa
 
 export function createApp({ store, env = process.env, distDir }) {
   const app = express();
-  const stripe = env.STRIPE_SECRET_KEY ? new Stripe(env.STRIPE_SECRET_KEY) : null;
+  let stripe = null;
+  if (env.STRIPE_SECRET_KEY) {
+    try {
+      stripe = new Stripe(env.STRIPE_SECRET_KEY);
+    } catch (err) {
+      console.error('[stripe] invalid client configuration:', err.message);
+    }
+  }
 
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
@@ -32,6 +39,13 @@ export function createApp({ store, env = process.env, distDir }) {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    res.setHeader('Content-Security-Policy', env.NODE_ENV === 'production'
+      ? "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self'"
+      : "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' ws: wss:");
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
 
@@ -46,17 +60,49 @@ export function createApp({ store, env = process.env, distDir }) {
       return res.status(400).json({ error: 'invalid_signature' });
     }
     try {
-      await handleStripeEvent(store, event);
+      await handleStripeEvent(store, event, stripe, env);
     } catch (err) {
+      const dbDown = err?.code === 'database_unavailable' || err?.status === 503;
       console.error('[stripe] webhook handling failed:', err.message);
-      return res.status(500).json({ error: 'webhook_failed' });
+      return res.status(dbDown ? 503 : 500).json({ error: dbDown ? 'database_unavailable' : 'webhook_failed' });
     }
     return res.json({ received: true });
   });
 
   app.use(express.json({ limit: '128kb' }));
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
 
   const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+  // ── Operational health ─────────────────────────────────────────────
+  app.get('/api/health', (req, res) => {
+    const unavailable = Boolean(store.unavailable);
+    const body = {
+      ok: !unavailable,
+      status: unavailable ? 'degraded' : 'ok',
+      store: store.kind,
+      database: {
+        kind: store.kind,
+        persistent: store.kind === 'postgres',
+        available: !unavailable,
+        degraded: store.kind !== 'postgres' || Boolean(store.degraded),
+        fallbackActive: Boolean(store.fallbackActive || store.kind !== 'postgres'),
+      },
+      billing: {
+        enabled: Boolean(stripe && env.STRIPE_WEBHOOK_SECRET),
+        checkoutConfigured: Boolean(stripe),
+        webhookConfigured: Boolean(env.STRIPE_WEBHOOK_SECRET),
+        currency: PRICES.monthly.currency,
+        plans: Object.fromEntries(Object.entries(PRICES).map(([key, value]) => [key, { amount: value.amount, currency: value.currency }])),
+      },
+      ai: { configured: isAiConfigured },
+      time: new Date().toISOString(),
+    };
+    res.status(unavailable ? 503 : 200).json(body);
+  });
 
   // ── Lightweight in-memory rate limiter ─────────────────────────────
   const hits = new Map();
@@ -89,6 +135,14 @@ export function createApp({ store, env = process.env, distDir }) {
     next();
   });
   app.use('/api', optionalAuth);
+
+  app.get('/api/me', (req, res) => {
+    res.json({
+      user: req.user ? publicUser(req.user) : null,
+      subscription: req.subscription || null,
+      premium: req.user ? hasPremiumAccess(req.subscription) : false,
+    });
+  });
 
   const requireAuth = (req, res, next) => {
     if (!req.user) return res.status(401).json({ error: 'unauthorized', message: 'Please sign in to continue.' });
