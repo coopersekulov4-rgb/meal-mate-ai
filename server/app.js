@@ -677,7 +677,7 @@ export function createApp({ store, env = process.env, distDir, stripe: providedS
     if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'invalid_json', message: 'Request body was not valid JSON.' });
     if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'payload_too_large', message: 'Request body is too large.' });
     if (res.headersSent) return next(err);
-    if (err?.code === 'database_unavailable' || err?.status === 503) {
+    if (store.unavailable || err?.code === 'database_unavailable' || err?.status === 503) {
       console.error('[api] database unavailable:', err?.cause?.message || err?.message || err);
       return res.status(503).json({ error: 'database_unavailable', message: 'Our database is temporarily unavailable. Please try again shortly.' });
     }
