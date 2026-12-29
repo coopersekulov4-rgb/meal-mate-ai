@@ -19,12 +19,17 @@ npm test           # API + planner regression tests (node --test)
 
 ## Data & persistence
 
-- Default: JSON file store (`data/db.json`, or `MEALMATE_DATA_FILE`). On ephemeral hosting this resets when the app restarts.
-- Supabase / Postgres: connect Supabase in AppJet Settings → Supabase (or set `DATABASE_URL` + `SUPABASE_DB_CA_CERT`). The server auto-creates tables from `server/store/pgStore.js`; `supabase/schema.sql` mirrors that schema for manual review.
+- Default: JSON file store (`data/db.json`, or `MEALMATE_DATA_FILE`). On ephemeral hosting this resets when the app restarts. `/api/health` marks this mode as `database.fallbackActive: true` and `database.degraded: true` rather than pretending it is durable.
+- Supabase / Postgres: connect Supabase in AppJet Settings → Supabase and verify the database connection (or set `DATABASE_URL` + `SUPABASE_DB_CA_CERT`). The server auto-creates tables from `server/store/pgStore.js`; `supabase/schema.sql` mirrors that schema for manual review and enables RLS on every table. Runtime connection failures return `503 database_unavailable` and health reports `503` + `degraded`; startup failures stay up on the file fallback with degraded metadata.
+- Every user-owned record (profile/settings, plans, favourites, grocery checks, assistant messages and subscriptions) is scoped to the authenticated `user_id`; account deletion cascades. Stripe subscription IDs are unique across accounts.
 
 ## Environment variables
 
-See `.env.example`. All are optional; `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` enable the subscription page checkout and are intentionally disabled otherwise. On AppJet these are set in Settings → Environment variables.
+See `.env.example`. All are optional for local development; `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET` (and `APP_URL` for redirects) enable subscription checkout and are intentionally disabled otherwise. Prices are $9.99 AUD monthly / $79.99 AUD annual. On AppJet these are set in Settings → Environment variables.
+
+## Production launch
+
+See [`docs/PRODUCTION_READINESS.md`](docs/PRODUCTION_READINESS.md) for the completed hardening, remaining owner-supplied prerequisites (Supabase connection, Stripe live keys/webhook, legal pages, email/account lifecycle, backups/monitoring), paid-service cost expectations and the pre-launch security/privacy checklist.
 
 ## Server-rendered shell
 
