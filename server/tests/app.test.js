@@ -34,7 +34,7 @@ before(async () => {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mealmate-test-'));
   const store = createJsonStore(path.join(tmpDir, 'db.json'));
   const app = createApp({ store, env: { COOKIE_SECURE: 'false' }, distDir: path.join(tmpDir, 'dist') });
-  await new Promise((resolve) => { server = app.listen(0, '127.0.0.1', resolve); });
+  await new Promise((resolve) => { server = app.listen(0, '0.0.0.0', resolve); });
   base = `http://127.0.0.1:${server.address().port}`;
 });
 
