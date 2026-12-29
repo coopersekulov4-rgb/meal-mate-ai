@@ -45,14 +45,36 @@ export function createJsonStore(filePath) {
       await fs.writeFile(tmp, snapshot, 'utf8');
       await fs.rename(tmp, filePath);
     });
-    queue = run.catch((err) => console.error('[store] persist failed:', err.message));
+    queue = run.then(
+      () => {
+        api.unavailable = false;
+        api.lastError = null;
+        api.databaseStatus = 'file_fallback';
+      },
+      (err) => {
+        api.unavailable = true;
+        api.lastError = String(err?.code || 'write_failed');
+        api.databaseStatus = 'unavailable';
+        console.error('[store] persist failed:', err.message);
+      },
+    );
     return run;
   }
 
   const all = async () => { await load(); return db; };
 
-  return {
+  const api = {
     kind: 'json',
+    persistent: false,
+    fallback: true,
+    fallbackActive: true,
+    degraded: true,
+    databaseConfigured: false,
+    databaseStatus: 'file_fallback',
+    fallbackReason: 'database_not_configured',
+    unavailable: false,
+    lastError: null,
+    async ping() { return { ok: true }; },
 
     async findUserByEmail(email) {
       const d = await all();
@@ -223,4 +245,5 @@ export function createJsonStore(filePath) {
       return Object.values(d.subscriptions).find((s) => s.stripeSubscriptionId === stripeSubscriptionId) || null;
     },
   };
+  return api;
 }
