@@ -184,8 +184,7 @@ export function createApp({ store, env = process.env, distDir }) {
     return { ...plan, summary: summarizePlan(plan), grocery };
   };
 
-  // ─────────────── Meta / health ───────────────
-  app.get('/api/health', (req, res) => res.json({ ok: true, store: store.kind }));
+  // ─────────────── Meta ───────────────
 
   app.get('/api/meta', (req, res) => {
     const cfg = aiConfig(env);
@@ -626,6 +625,27 @@ function renderShell(pathname) {
   if (pathname === '/signup') return `${nav}<main><h1>Create your account</h1><p>Start with a free personalised 7-day meal plan. Tell us your goals, diet, allergies and budget in a short onboarding.</p><p><a href="/login">Already have an account? Log in</a></p></main>`;
   if (pathname === '/login') return `${nav}<main><h1>Welcome back</h1><p>Log in to your meal plans, grocery list and assistant.</p><p><a href="/signup">New to MealMate AI? Create your account</a></p></main>`;
   return '<p>MealMate AI — your week of eating, planned by AI. Loading your workspace…</p>';
+}
+
+function hasPremiumAccess(subscription) {
+  if (!subscription || subscription.plan !== 'premium') return false;
+  if (!['active', 'trialing'].includes(subscription.status)) return false;
+  if (!subscription.currentPeriodEnd) return true;
+  return new Date(subscription.currentPeriodEnd).getTime() > Date.now();
+}
+
+function subscriptionView(sub) {
+  const base = sub
+    ? {
+        plan: sub.plan || 'free',
+        status: sub.status || 'inactive',
+        interval: sub.interval || null,
+        currentPeriodEnd: sub.currentPeriodEnd || null,
+        cancelAtPeriodEnd: Boolean(sub.cancelAtPeriodEnd),
+        updatedAt: sub.updatedAt || null,
+      }
+    : { plan: 'free', status: 'inactive', interval: null, currentPeriodEnd: null, cancelAtPeriodEnd: false, updatedAt: null };
+  return { ...base, premium: hasPremiumAccess(base) };
 }
 
 function publicUser(user) {
