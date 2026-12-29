@@ -26,7 +26,10 @@ export function createJsonStore(filePath) {
       const raw = await fs.readFile(filePath, 'utf8');
       db = { ...EMPTY(), ...JSON.parse(raw) };
     } catch (err) {
-      if (err.code !== 'ENOENT') console.warn('[store] could not read data file, starting fresh:', err.message);
+      if (err.code !== 'ENOENT') {
+        console.warn('[store] could not read data file, starting fresh:', err.message);
+        try { await fs.rename(filePath, `${filePath}.corrupt-${Date.now()}`); } catch {}
+      }
       db = EMPTY();
       await fs.mkdir(path.dirname(filePath), { recursive: true }).catch(() => {});
     }
@@ -36,13 +39,14 @@ export function createJsonStore(filePath) {
 
   function persist() {
     const snapshot = JSON.stringify(db, null, 1);
-    queue = queue.then(async () => {
+    const run = queue.then(async () => {
       const tmp = `${filePath}.${process.pid}.tmp`;
       await fs.mkdir(path.dirname(filePath), { recursive: true });
       await fs.writeFile(tmp, snapshot, 'utf8');
       await fs.rename(tmp, filePath);
-    }).catch((err) => console.error('[store] persist failed:', err.message));
-    return queue;
+    });
+    queue = run.catch((err) => console.error('[store] persist failed:', err.message));
+    return run;
   }
 
   const all = async () => { await load(); return db; };
@@ -127,8 +131,12 @@ export function createJsonStore(filePath) {
       const d = await all();
       const before = d.plans.length;
       d.plans = d.plans.filter((p) => !(p.id === planId && p.userId === userId));
-      if (d.plans.length !== before) await persist();
-      return before !== d.plans.length;
+      const removed = before !== d.plans.length;
+      if (removed) {
+        delete d.groceryChecks[`${userId}:${planId}`];
+        await persist();
+      }
+      return removed;
     },
     async countPlansSince(userId, sinceIso) {
       const d = await all();
@@ -193,7 +201,20 @@ export function createJsonStore(filePath) {
     },
     async saveSubscription(userId, sub) {
       const d = await all();
-      d.subscriptions[userId] = { ...sub, userId, updatedAt: new Date().toISOString() };
+      const previous = d.subscriptions[userId] || {};
+      d.subscriptions[userId] = {
+        ...previous,
+        ...sub,
+        userId,
+        plan: sub.plan ?? previous.plan ?? 'free',
+        status: sub.status ?? previous.status ?? 'inactive',
+        interval: sub.interval ?? previous.interval ?? null,
+        stripeCustomerId: sub.stripeCustomerId ?? previous.stripeCustomerId ?? null,
+        stripeSubscriptionId: sub.stripeSubscriptionId ?? previous.stripeSubscriptionId ?? null,
+        currentPeriodEnd: sub.currentPeriodEnd ?? previous.currentPeriodEnd ?? null,
+        cancelAtPeriodEnd: Boolean(sub.cancelAtPeriodEnd ?? previous.cancelAtPeriodEnd ?? false),
+        updatedAt: new Date().toISOString(),
+      };
       await persist();
       return d.subscriptions[userId];
     },

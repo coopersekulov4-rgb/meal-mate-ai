@@ -60,9 +60,28 @@ CREATE TABLE IF NOT EXISTS mm_subscriptions (
   stripe_customer_id text,
   stripe_subscription_id text,
   current_period_end timestamptz,
+  cancel_at_period_end boolean NOT NULL DEFAULT false,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Migration for databases created before subscription cancellation state was stored.
+ALTER TABLE mm_subscriptions ADD COLUMN IF NOT EXISTS cancel_at_period_end boolean NOT NULL DEFAULT false;
 
 CREATE INDEX IF NOT EXISTS mm_plans_user_created_idx ON mm_plans (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS mm_messages_user_created_idx ON mm_messages (user_id, created_at);
 CREATE INDEX IF NOT EXISTS mm_sessions_expires_idx ON mm_sessions (expires_at);
+CREATE UNIQUE INDEX IF NOT EXISTS mm_subscriptions_stripe_sub_idx ON mm_subscriptions (stripe_subscription_id) WHERE stripe_subscription_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS mm_subscriptions_stripe_customer_idx ON mm_subscriptions (stripe_customer_id);
+
+-- Defense in depth for Supabase's public schema: every table is accessed only by
+-- the Node server using the server-managed database connection. RLS is enabled
+-- with no permissive policies, so Supabase anon/authenticated API roles cannot
+-- read or write these tables directly. Tenant checks remain enforced in SQL.
+ALTER TABLE mm_users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mm_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mm_profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mm_plans ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mm_favorites ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mm_grocery_checks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mm_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mm_subscriptions ENABLE ROW LEVEL SECURITY;
